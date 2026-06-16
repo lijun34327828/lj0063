@@ -1,0 +1,257 @@
+@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@400;500;600;700&family=Exo+2:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  font-family: 'Exo 2', system-ui, sans-serif;
+  line-height: 1.5;
+  font-weight: 400;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  background-color: #0A1628;
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(59, 130, 246, 0.12), transparent),
+    linear-gradient(rgba(59, 130, 246, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(59, 130, 246, 0.05) 1px, transparent 1px);
+  background-size: auto, 48px 48px, 48px 48px;
+  color: #E8ECF2;
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
+  pointer-events: none;
+  z-index: 1;
+}
+
+#root {
+  position: relative;
+  z-index: 2;
+}
+
+@layer components {
+  .glass-card {
+    @apply bg-night-850/60 backdrop-blur-xl border border-night-700/60 rounded-2xl shadow-card;
+  }
+
+  .glass-card-hover {
+    @apply transition-all duration-300 hover:bg-night-800/70 hover:border-aviation/40 hover:shadow-card-hover;
+  }
+
+  .stat-card {
+    @apply glass-card glass-card-hover p-6 relative overflow-hidden;
+  }
+
+  .stat-card::before {
+    content: '';
+    @apply absolute -top-20 -right-20 w-40 h-40 rounded-full opacity-20 blur-3xl transition-opacity duration-500;
+  }
+
+  .stat-card:hover::before {
+    @apply opacity-40;
+  }
+
+  .btn-primary {
+    @apply bg-aviation hover:bg-aviation-dark text-white font-medium py-2.5 px-5 rounded-xl transition-all duration-300 shadow-glow-blue hover:shadow-glow-blue hover:scale-[1.02] active:scale-[0.98];
+  }
+
+  .btn-secondary {
+    @apply bg-night-700/60 hover:bg-night-600/80 border border-night-600 text-titanium-100 font-medium py-2.5 px-5 rounded-xl transition-all duration-300 hover:border-aviation/40;
+  }
+
+  .btn-danger {
+    @apply bg-danger hover:bg-danger-dark text-white font-medium py-2.5 px-5 rounded-xl transition-all duration-300 shadow-glow-red hover:shadow-glow-red;
+  }
+
+  .btn-success {
+    @apply bg-success hover:bg-success-dark text-white font-medium py-2.5 px-5 rounded-xl transition-all duration-300 shadow-glow-green hover:shadow-glow-green;
+  }
+
+  .badge {
+    @apply inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold;
+  }
+
+  .badge-flying {
+    @apply bg-aviation/15 text-aviation-light border border-aviation/30;
+  }
+
+  .badge-parked {
+    @apply bg-titanium-500/15 text-titanium-200 border border-titanium-500/30;
+  }
+
+  .badge-maintenance {
+    @apply bg-danger/15 text-danger-light border border-danger/30;
+  }
+
+  .badge-reserved {
+    @apply bg-gold/15 text-gold-light border border-gold/30;
+  }
+
+  .badge-approved {
+    @apply bg-success/15 text-success-light border border-success/30;
+  }
+
+  .badge-rejected {
+    @apply bg-danger/15 text-danger-light border border-danger/30;
+  }
+
+  .badge-pending {
+    @apply bg-warning/15 text-warning-light border border-warning/30;
+  }
+
+  .badge-validating {
+    @apply bg-aviation/15 text-aviation-light border border-aviation/30;
+  }
+
+  .input-field {
+    @apply w-full bg-night-900/60 border border-night-600 rounded-xl px-4 py-2.5 text-titanium-100 placeholder-titanium-400/60 focus:outline-none focus:border-aviation focus:ring-2 focus:ring-aviation/20 transition-all duration-200;
+  }
+
+  .select-field {
+    @apply w-full bg-night-900/60 border border-night-600 rounded-xl px-4 py-2.5 text-titanium-100 focus:outline-none focus:border-aviation focus:ring-2 focus:ring-aviation/20 transition-all duration-200;
+  }
+
+  .sidebar-link {
+    @apply flex items-center gap-3 px-4 py-3 rounded-xl text-titanium-200 hover:text-white hover:bg-night-700/50 transition-all duration-200;
+  }
+
+  .sidebar-link-active {
+    @apply bg-aviation/15 text-aviation-light border-l-2 border-aviation-light shadow-[inset_8px_0_24px_-8px_rgba(59,130,246,0.4)];
+  }
+
+  .timeline-block {
+    @apply absolute rounded-lg cursor-move transition-all duration-200 hover:brightness-110 hover:z-10 border;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-track {
+    @apply bg-night-900/30 rounded-full;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    @apply bg-night-600 rounded-full hover:bg-night-500 transition-colors;
+  }
+
+  .table-header {
+    @apply text-left text-xs font-semibold text-titanium-300 uppercase tracking-wider px-4 py-3;
+  }
+
+  .table-cell {
+    @apply px-4 py-3.5 text-sm;
+  }
+
+  .table-row {
+    @apply border-t border-night-700/50 hover:bg-night-800/30 transition-colors;
+  }
+
+  .page-title {
+    @apply font-display text-3xl font-bold text-white tracking-wide;
+  }
+
+  .section-title {
+    @apply font-display text-xl font-semibold text-white mb-4;
+  }
+
+  .divider {
+    @apply h-px bg-gradient-to-r from-transparent via-night-600 to-transparent;
+  }
+
+  .map-airport-dot {
+    @apply absolute rounded-full transition-all duration-300;
+  }
+
+  .map-aircraft-icon {
+    @apply absolute transition-all duration-1000 ease-linear;
+  }
+
+  .validation-check-icon {
+    @apply w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold;
+  }
+}
+
+.map-container {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at 30% 20%, rgba(59, 130, 246, 0.1) 0%, transparent 50%),
+    radial-gradient(ellipse at 70% 80%, rgba(212, 175, 55, 0.08) 0%, transparent 50%),
+    linear-gradient(180deg, #0A1628 0%, #050B18 100%);
+}
+
+.country-path {
+  fill: #152947;
+  stroke: rgba(59, 130, 246, 0.2);
+  stroke-width: 0.5;
+  transition: fill 0.3s;
+}
+
+.country-path:hover {
+  fill: #1F3A62;
+}
+
+.route-flight-line {
+  fill: none;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 6px currentColor);
+  stroke-dasharray: 8 4;
+  animation: flowDash 1.5s linear infinite;
+}
+
+@keyframes flowDash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+.radar-pulse {
+  animation: radar 2s ease-out infinite;
+}
+
+@keyframes radar {
+  0% {
+    r: 4;
+    opacity: 0.8;
+  }
+  100% {
+    r: 20;
+    opacity: 0;
+  }
+}
+
+.timeline-grid-line {
+  background: linear-gradient(180deg, transparent, rgba(59, 130, 246, 0.15), transparent);
+}
+
+.maintenance-stripes {
+  background-image: repeating-linear-gradient(
+    45deg,
+    transparent,
+    transparent 6px,
+    rgba(239, 68, 68, 0.3) 6px,
+    rgba(239, 68, 68, 0.3) 12px
+  );
+}
+
+.plane-rotation {
+  transition: transform 0.5s ease;
+}

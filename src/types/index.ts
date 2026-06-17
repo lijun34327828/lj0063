@@ -97,6 +97,14 @@ export interface FlightRequest {
   notes?: string;
 }
 
+export type ScheduleConflictType = 'overlap' | 'consecutive_hours' | 'insufficient_rest';
+
+export interface ScheduleConflict {
+  type: ScheduleConflictType;
+  message: string;
+  relatedScheduleId: string | null;
+}
+
 export interface ValidationIssue {
   type: 'error' | 'warning' | 'info';
   category: 'crew' | 'airport' | 'aircraft' | 'route';

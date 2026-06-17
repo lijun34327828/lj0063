@@ -9,6 +9,8 @@ import {
   CrewSchedule,
   Maintenance,
   Flight,
+  ScheduleConflict,
+  ScheduleConflictType,
 } from '@/types';
 import { haversineDistance } from './geo';
 
@@ -16,6 +18,11 @@ const FAA_MAX_CONSECUTIVE_FLIGHT_HOURS = 8;
 const FAA_MIN_REST_HOURS = 10;
 const FAA_7DAY_MAX_FLIGHT_HOURS = 32;
 const FAA_28DAY_MAX_FLIGHT_HOURS = 100;
+
+const CREW_SCHEDULE_MAX_CONSECUTIVE_HOURS = 10;
+const CREW_SCHEDULE_MIN_REST_HOURS = 8;
+const SCHEDULE_SLOT_STEP_MINUTES = 30;
+const SCHEDULE_MAX_SEARCH_DAYS = 7;
 
 export function validateCrewRest(
   crewId: string,
@@ -60,19 +67,25 @@ export function validateCrewRest(
   }
 
   const crewSchedules = schedules.filter(s => s.crewId === crewId);
-  const overlapping = crewSchedules.filter(s => {
-    const sStart = dayjs(s.startTime);
-    const sEnd = dayjs(s.endTime);
-    return start.isBefore(sEnd) && end.isAfter(sStart);
-  });
+  const scheduleConflicts = checkCrewScheduleConflicts(crewSchedules, flightStart, flightEnd);
 
-  if (overlapping.length > 0) {
-    overlapping.forEach(s => {
+  if (scheduleConflicts.length > 0) {
+    scheduleConflicts.forEach(c => {
+      const conflictTypeLabels: Record<string, string> = {
+        overlap: '排班时间重叠',
+        consecutive_hours: '连续飞行超时',
+        insufficient_rest: '休息时间不足',
+      };
+      const relatedSchedule = c.relatedScheduleId
+        ? crewSchedules.find(s => s.id === c.relatedScheduleId)
+        : null;
       issues.push({
         type: 'error',
         category: 'crew',
-        message: `${crew.name} 排班冲突：${s.title}（${dayjs(s.startTime).format('MM-DD HH:mm')} - ${dayjs(s.endTime).format('MM-DD HH:mm')}）与本次航班时间重叠`,
-        suggestion: s.type === 'rest' ? '需尊重强制休息期，建议更换机组' : '可在排班看板中调整冲突项时间',
+        message: `${crew.name} ${conflictTypeLabels[c.type]}：${c.message}`,
+        suggestion: relatedSchedule?.type === 'rest'
+          ? '需尊重强制休息期，建议更换机组'
+          : '可在排班看板中调整冲突项时间或使用建议改期功能',
       });
     });
   }
@@ -505,4 +518,164 @@ export function runFullValidation(
     routeCheck,
     validatedAt: new Date().toISOString(),
   };
+}
+
+export function checkCrewScheduleConflicts(
+  crewSchedules: CrewSchedule[],
+  newStartTime: string | Date,
+  newEndTime: string | Date,
+  excludeScheduleId?: string
+): ScheduleConflict[] {
+  const conflicts: ScheduleConflict[] = [];
+  const newStart = dayjs(newStartTime);
+  const newEnd = dayjs(newEndTime);
+  const newDuration = newEnd.diff(newStart, 'hour', true);
+
+  const otherSchedules = crewSchedules.filter(
+    (s) => !excludeScheduleId || s.id !== excludeScheduleId
+  );
+
+  for (const other of otherSchedules) {
+    const otherStart = dayjs(other.startTime);
+    const otherEnd = dayjs(other.endTime);
+
+    if (newStart.isBefore(otherEnd) && newEnd.isAfter(otherStart)) {
+      conflicts.push({
+        type: 'overlap',
+        message: `与「${other.title}」（${otherStart.format('MM/DD HH:mm')} - ${otherEnd.format('MM/DD HH:mm')}）时间重叠`,
+        relatedScheduleId: other.id,
+      });
+    }
+  }
+
+  const sortedSchedules = [...otherSchedules].sort((a, b) =>
+    dayjs(a.startTime).valueOf() - dayjs(b.startTime).valueOf()
+  );
+
+  const allSchedulesInRange = sortedSchedules.filter((s) => {
+    const sStart = dayjs(s.startTime);
+    const sEnd = dayjs(s.endTime);
+    const windowStart = newStart.subtract(CREW_SCHEDULE_MAX_CONSECUTIVE_HOURS, 'hour');
+    const windowEnd = newEnd.add(CREW_SCHEDULE_MAX_CONSECUTIVE_HOURS, 'hour');
+    return sEnd.isAfter(windowStart) && sStart.isBefore(windowEnd);
+  });
+
+  const testSchedule = {
+    startTime: newStart.format('YYYY-MM-DD HH:mm:ss'),
+    endTime: newEnd.format('YYYY-MM-DD HH:mm:ss'),
+  };
+  const withNewSchedule = [...allSchedulesInRange, testSchedule].sort((a, b) =>
+    dayjs(a.startTime).valueOf() - dayjs(b.startTime).valueOf()
+  );
+
+  let consecutiveStart: dayjs.Dayjs | null = null;
+  let consecutiveEnd: dayjs.Dayjs | null = null;
+  let lastEnd: dayjs.Dayjs | null = null;
+  let maxConsecutiveHours = 0;
+  let conflictRelatedSchedule: string | null = null;
+
+  for (const s of withNewSchedule) {
+    const sStart = dayjs(s.startTime);
+    const sEnd = dayjs(s.endTime);
+    const sDuration = sEnd.diff(sStart, 'hour', true);
+
+    if (sDuration > CREW_SCHEDULE_MAX_CONSECUTIVE_HOURS) {
+      conflicts.push({
+        type: 'consecutive_hours',
+        message: `单个任务时长 ${sDuration.toFixed(1)} 小时，超过连续飞行 ${CREW_SCHEDULE_MAX_CONSECUTIVE_HOURS} 小时上限`,
+        relatedScheduleId: null,
+      });
+    }
+
+    if (lastEnd) {
+      const gapMinutes = sStart.diff(lastEnd, 'minute', true);
+      if (gapMinutes < CREW_SCHEDULE_MIN_REST_HOURS * 60) {
+        const gapHours = gapMinutes / 60;
+        const prevSchedule = withNewSchedule.find(
+          (x) => dayjs(x.endTime).valueOf() === lastEnd!.valueOf()
+        ) as CrewSchedule | undefined;
+        conflicts.push({
+          type: 'insufficient_rest',
+          message: `与前一任务间隔仅 ${gapHours.toFixed(1)} 小时，低于强制休息 ${CREW_SCHEDULE_MIN_REST_HOURS} 小时要求`,
+          relatedScheduleId: prevSchedule?.id || null,
+        });
+      }
+    }
+
+    if (lastEnd && sStart.diff(lastEnd, 'minute', true) < CREW_SCHEDULE_MIN_REST_HOURS * 60) {
+      if (!consecutiveStart) {
+        const prevSchedule = withNewSchedule.find(
+          (x) => dayjs(x.endTime).valueOf() === lastEnd!.valueOf()
+        );
+        consecutiveStart = dayjs(prevSchedule?.startTime || lastEnd);
+        conflictRelatedSchedule = (prevSchedule as CrewSchedule)?.id || null;
+      }
+      consecutiveEnd = sEnd;
+    } else {
+      consecutiveStart = sStart;
+      consecutiveEnd = sEnd;
+    }
+
+    if (consecutiveStart && consecutiveEnd) {
+      const consecutiveHours = consecutiveEnd.diff(consecutiveStart, 'hour', true);
+      if (consecutiveHours > maxConsecutiveHours) {
+        maxConsecutiveHours = consecutiveHours;
+      }
+    }
+
+    lastEnd = sEnd;
+  }
+
+  if (maxConsecutiveHours > CREW_SCHEDULE_MAX_CONSECUTIVE_HOURS) {
+    conflicts.push({
+      type: 'consecutive_hours',
+      message: `连续任务累计 ${maxConsecutiveHours.toFixed(1)} 小时，超过连续飞行 ${CREW_SCHEDULE_MAX_CONSECUTIVE_HOURS} 小时上限`,
+      relatedScheduleId: conflictRelatedSchedule,
+    });
+  }
+
+  const uniqueConflicts: ScheduleConflict[] = [];
+  const seen = new Set<string>();
+  for (const c of conflicts) {
+    const key = `${c.type}-${c.relatedScheduleId}-${c.message}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      uniqueConflicts.push(c);
+    }
+  }
+
+  return uniqueConflicts;
+}
+
+export function findNextAvailableSlot(
+  crewSchedules: CrewSchedule[],
+  desiredStartTime: string | Date,
+  durationMinutes: number,
+  excludeScheduleId?: string
+): { startTime: string; endTime: string } | null {
+  const desiredStart = dayjs(desiredStartTime);
+  const maxSearchEnd = desiredStart.add(SCHEDULE_MAX_SEARCH_DAYS, 'day');
+
+  let currentStart = desiredStart;
+
+  while (currentStart.isBefore(maxSearchEnd)) {
+    const currentEnd = currentStart.add(durationMinutes, 'minute');
+    const conflicts = checkCrewScheduleConflicts(
+      crewSchedules,
+      currentStart.format('YYYY-MM-DD HH:mm:ss'),
+      currentEnd.format('YYYY-MM-DD HH:mm:ss'),
+      excludeScheduleId
+    );
+
+    if (conflicts.length === 0) {
+      return {
+        startTime: currentStart.format('YYYY-MM-DD HH:mm:ss'),
+        endTime: currentEnd.format('YYYY-MM-DD HH:mm:ss'),
+      };
+    }
+
+    currentStart = currentStart.add(SCHEDULE_SLOT_STEP_MINUTES, 'minute');
+  }
+
+  return null;
 }

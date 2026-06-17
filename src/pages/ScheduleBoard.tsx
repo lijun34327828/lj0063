@@ -1,4 +1,4 @@
-import { useState, useRef, useMemo, useEffect } from 'react';
+import { useState, useRef, useMemo, useEffect, useCallback, Fragment } from 'react';
 import {
   CalendarClock,
   Users,
@@ -21,9 +21,12 @@ import {
   X,
   Edit3,
   CheckCircle2,
+  RefreshCw,
+  ArrowRight,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
-import type { CrewSchedule, Aircraft, Maintenance, ScheduleType } from '@/types';
+import type { CrewSchedule, Aircraft, Maintenance, ScheduleType, ScheduleConflict } from '@/types';
+import { checkCrewScheduleConflicts } from '@/utils/validation';
 import dayjs from 'dayjs';
 
 const HOURS_PER_DAY = 24;
@@ -32,6 +35,20 @@ const DAY_WIDTH = HOURS_PER_DAY * HOUR_WIDTH;
 const ROW_HEIGHT = 56;
 const HEADER_HEIGHT = 80;
 const LEFT_PANEL_WIDTH = 280;
+
+function getScheduleLeft(schedule: CrewSchedule | Maintenance, start: dayjs.Dayjs): number {
+  const s = 'startTime' in schedule ? schedule.startTime : schedule.startDate;
+  const itemStart = dayjs(s);
+  const diffHours = itemStart.diff(start, 'hour', true);
+  return Math.max(0, diffHours * HOUR_WIDTH);
+}
+
+function getScheduleWidth(schedule: CrewSchedule | Maintenance): number {
+  const s = 'startTime' in schedule ? schedule.startTime : schedule.startDate;
+  const e = 'endTime' in schedule ? schedule.endTime : schedule.endDate;
+  const duration = dayjs(e).diff(dayjs(s), 'hour', true);
+  return Math.max(HOUR_WIDTH * 0.5, duration * HOUR_WIDTH);
+}
 
 const TYPE_CONFIG: Record<ScheduleType, {
   bg: string;
@@ -59,6 +76,10 @@ export default function ScheduleBoard() {
     updateCrewSchedule,
     createCrewSchedule,
     deleteCrewSchedule,
+    previewSchedule,
+    setPreviewSchedule,
+    confirmPreviewSchedule,
+    suggestReschedule,
   } = useAppStore();
 
   const [startDate, setStartDate] = useState(() => dayjs().startOf('day').subtract(1, 'day'));
@@ -84,6 +105,12 @@ export default function ScheduleBoard() {
     crewId: '',
     location: '',
   });
+  const [conflictsCache, setConflictsCache] = useState<Record<string, ScheduleConflict[]>>({});
+  const [showConfirmModal, setShowConfirmModal] = useState<{
+    scheduleId: string;
+    suggestedStart: string;
+    suggestedEnd: string;
+  } | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const [nowLinePosition, setNowLinePosition] = useState(0);
@@ -111,24 +138,45 @@ export default function ScheduleBoard() {
   const visibleCrews = viewMode === 'crew' ? filteredCrews : [];
   const visibleAircrafts = viewMode === 'aircraft' ? aircrafts : [];
 
-  function getScheduleLeft(schedule: CrewSchedule | Maintenance, start: dayjs.Dayjs): number {
-    const s = 'startTime' in schedule ? schedule.startTime : schedule.startDate;
-    const e = 'endTime' in schedule ? schedule.endTime : schedule.endDate;
-    const itemStart = dayjs(s);
-    const diffHours = itemStart.diff(start, 'hour', true);
-    return Math.max(0, diffHours * HOUR_WIDTH);
-  }
+  const getScheduleConflicts = useCallback((schedule: CrewSchedule, startTime?: string, endTime?: string): ScheduleConflict[] => {
+    const crewAllSchedules = crewSchedules.filter(s => s.crewId === schedule.crewId);
+    const checkStart = startTime || schedule.startTime;
+    const checkEnd = endTime || schedule.endTime;
+    return checkCrewScheduleConflicts(crewAllSchedules, checkStart, checkEnd, schedule.id);
+  }, [crewSchedules]);
 
-  function getScheduleWidth(schedule: CrewSchedule | Maintenance): number {
-    const s = 'startTime' in schedule ? schedule.startTime : schedule.startDate;
-    const e = 'endTime' in schedule ? schedule.endTime : schedule.endDate;
-    const duration = dayjs(e).diff(dayjs(s), 'hour', true);
-    return Math.max(HOUR_WIDTH * 0.5, duration * HOUR_WIDTH);
-  }
+  const handleSuggestReschedule = useCallback((scheduleId: string) => {
+    const suggestion = suggestReschedule(scheduleId);
+    if (suggestion) {
+      setShowConfirmModal({
+        scheduleId,
+        suggestedStart: suggestion.startTime,
+        suggestedEnd: suggestion.endTime,
+      });
+      setPreviewSchedule({
+        scheduleId,
+        startTime: suggestion.startTime,
+        endTime: suggestion.endTime,
+      });
+    }
+  }, [suggestReschedule, setPreviewSchedule]);
+
+  const handleConfirmReschedule = useCallback(() => {
+    confirmPreviewSchedule();
+    setShowConfirmModal(null);
+    setConflictsCache({});
+  }, [confirmPreviewSchedule]);
+
+  const handleCancelReschedule = useCallback(() => {
+    setPreviewSchedule(null);
+    setShowConfirmModal(null);
+  }, [setPreviewSchedule]);
 
   function handleMouseDown(e: React.MouseEvent, schedule: CrewSchedule) {
     if (viewMode !== 'crew') return;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setPreviewSchedule(null);
+    setConflictsCache({});
     setDragging({
       id: schedule.id,
       offsetX: e.clientX - rect.left,
@@ -140,15 +188,18 @@ export default function ScheduleBoard() {
 
   function handleMouseMove(e: React.MouseEvent) {
     if (!dragging) return;
-    // Visual only - actual update happens on mouse up
     const deltaX = e.clientX - dragging.startX;
     const deltaHours = deltaX / HOUR_WIDTH;
     const newStart = dragging.originalStart.add(deltaHours, 'hour');
     const newEnd = dragging.originalEnd.add(deltaHours, 'hour');
     const schedule = crewSchedules.find(s => s.id === dragging.id);
     if (schedule) {
-      schedule.startTime = newStart.format('YYYY-MM-DD HH:mm:ss');
-      schedule.endTime = newEnd.format('YYYY-MM-DD HH:mm:ss');
+      const newStartTimeStr = newStart.format('YYYY-MM-DD HH:mm:ss');
+      const newEndTimeStr = newEnd.format('YYYY-MM-DD HH:mm:ss');
+      schedule.startTime = newStartTimeStr;
+      schedule.endTime = newEndTimeStr;
+      const conflicts = getScheduleConflicts(schedule, newStartTimeStr, newEndTimeStr);
+      setConflictsCache(prev => ({ ...prev, [schedule.id]: conflicts }));
     }
   }
 
@@ -156,7 +207,11 @@ export default function ScheduleBoard() {
     if (!dragging) return;
     const schedule = crewSchedules.find(s => s.id === dragging.id);
     if (schedule) {
-      updateCrewSchedule(schedule.id, schedule.startTime, schedule.endTime);
+      const conflicts = getScheduleConflicts(schedule);
+      if (conflicts.length === 0) {
+        updateCrewSchedule(schedule.id, schedule.startTime, schedule.endTime);
+        setConflictsCache({});
+      }
     }
     setDragging(null);
   }
@@ -441,6 +496,10 @@ export default function ScheduleBoard() {
                           onDelete={(id) => deleteCrewSchedule(id)}
                           airports={airports}
                           flights={flights}
+                          conflictsCache={conflictsCache}
+                          getScheduleConflicts={getScheduleConflicts}
+                          onSuggestReschedule={handleSuggestReschedule}
+                          previewSchedule={previewSchedule}
                         />
                       );
                     })
@@ -572,6 +631,65 @@ export default function ScheduleBoard() {
           </div>
         </div>
       )}
+
+      {/* Reschedule Confirm Modal */}
+      {showConfirmModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={handleCancelReschedule} />
+          <div className="relative w-full max-w-md glass-card p-6 animate-slide-up">
+            <div className="flex items-center justify-between mb-5">
+              <h3 className="font-display text-xl font-bold text-white flex items-center gap-2">
+                <RefreshCw className="w-5 h-5 text-warning-light" />
+                建议改期
+              </h3>
+              <button onClick={handleCancelReschedule} className="text-titanium-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div className="p-4 rounded-xl bg-warning/10 border border-warning/30">
+                <p className="text-sm text-titanium-200 mb-3">
+                  系统已为您找到最近的无冲突空档，是否将任务调整至以下时间？
+                </p>
+                <div className="flex items-center justify-center gap-3">
+                  <div className="text-center">
+                    <p className="text-[10px] text-titanium-400 uppercase tracking-wider mb-1">原时间</p>
+                    <p className="font-mono text-sm text-danger-light line-through">
+                      {dayjs(crewSchedules.find(s => s.id === showConfirmModal.scheduleId)?.startTime).format('MM/DD HH:mm')}
+                    </p>
+                  </div>
+                  <ArrowRight className="w-5 h-5 text-gold-light" />
+                  <div className="text-center">
+                    <p className="text-[10px] text-titanium-400 uppercase tracking-wider mb-1">建议时间</p>
+                    <p className="font-mono text-sm text-success-light font-bold">
+                      {dayjs(showConfirmModal.suggestedStart).format('MM/DD HH:mm')}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="text-xs text-titanium-400">
+                <p className="flex items-center gap-1.5 mb-1">
+                  <Info className="w-3.5 h-3.5" />
+                  改期后将自动清除所有冲突，时间轴上虚线框为预览位置
+                </p>
+              </div>
+            </div>
+
+            <div className="flex gap-3 mt-6">
+              <button onClick={handleCancelReschedule} className="btn-secondary flex-1">取消</button>
+              <button
+                onClick={handleConfirmReschedule}
+                className="btn-success flex-1 flex items-center justify-center gap-2"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                确认改期
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -691,6 +809,10 @@ function TimelineRow({
   onDelete,
   airports,
   flights,
+  conflictsCache,
+  getScheduleConflicts,
+  onSuggestReschedule,
+  previewSchedule,
 }: {
   rowIndex: number;
   schedules: CrewSchedule[];
@@ -701,8 +823,13 @@ function TimelineRow({
   onDelete: (id: string) => void;
   airports: any[];
   flights: any[];
+  conflictsCache: Record<string, ScheduleConflict[]>;
+  getScheduleConflicts: (s: CrewSchedule) => ScheduleConflict[];
+  onSuggestReschedule: (scheduleId: string) => void;
+  previewSchedule: { scheduleId: string; startTime: string; endTime: string } | null;
 }) {
   const [hovered, setHovered] = useState<string | null>(null);
+  const [showTooltip, setShowTooltip] = useState<string | null>(null);
   const rowBg = rowIndex % 2 === 0 ? 'bg-night-900/20' : 'bg-transparent';
 
   return (
@@ -736,86 +863,140 @@ function TimelineRow({
         const clippedLeft = Math.max(0, left);
         const clippedWidth = left < 0 ? width + left : width;
         const isHovered = hovered === schedule.id;
+        const isPreview = previewSchedule?.scheduleId === schedule.id;
 
-        // Check for overlapping schedules (conflicts)
-        const hasConflict = schedules.some(other => {
-          if (other.id === schedule.id) return false;
-          const s1 = dayjs(schedule.startTime);
-          const e1 = dayjs(schedule.endTime);
-          const s2 = dayjs(other.startTime);
-          const e2 = dayjs(other.endTime);
-          return s1.isBefore(e2) && e1.isAfter(s2);
-        });
+        const conflicts = conflictsCache[schedule.id] || getScheduleConflicts(schedule);
+        const hasConflict = conflicts.length > 0;
+
+        let displayLeft = clippedLeft;
+        let displayWidth = clippedWidth;
+        if (isPreview && previewSchedule) {
+          const previewSched = { ...schedule, startTime: previewSchedule.startTime, endTime: previewSchedule.endTime };
+          displayLeft = getScheduleLeft(previewSched, startDate);
+          displayWidth = getScheduleWidth(previewSched);
+          displayLeft = Math.max(0, displayLeft);
+          displayWidth = left < 0 ? displayWidth + displayLeft : displayWidth;
+        }
+
+        const conflictTypeLabels: Record<string, string> = {
+          overlap: '时间重叠',
+          consecutive_hours: '连续超时',
+          insufficient_rest: '休息不足',
+        };
 
         return (
-          <div
-            key={schedule.id}
-            onMouseDown={(e) => onMouseDown(e, schedule)}
-            onMouseEnter={() => setHovered(schedule.id)}
-            onMouseLeave={() => setHovered(null)}
-            className={`timeline-block ${cfg.bg} ${cfg.text} ${cfg.border} flex items-center gap-2 px-2.5 py-1 overflow-hidden group ${
-              hasConflict ? 'ring-2 ring-danger ring-offset-1 ring-offset-night-900' : ''
-            }`}
-            style={{
-              left: clippedLeft,
-              width: clippedWidth,
-              top: 8,
-              height: ROW_HEIGHT - 16,
-              zIndex: isHovered ? 20 : 10,
-            }}
-          >
-            <GripVertical className={`w-3 h-3 shrink-0 opacity-60 ${isHovered ? 'opacity-100' : ''}`} />
-            <cfg.icon className="w-3.5 h-3.5 shrink-0" />
-            {clippedWidth > 100 && (
-              <div className="flex-1 min-w-0">
-                <p className="text-xs font-bold truncate leading-tight">
-                  {schedule.title || cfg.label}
-                </p>
-                {schedule.location && clippedWidth > 150 && (
-                  <p className="text-[10px] opacity-80 truncate">{schedule.location}</p>
-                )}
-                {schedule.relatedFlightId && clippedWidth > 180 && (() => {
-                  const f = flights.find((fl: any) => fl.id === schedule.relatedFlightId);
-                  if (!f) return null;
-                  const dep = airports.find((a: any) => a.id === f.departureAirportId)?.iataCode;
-                  const arr = airports.find((a: any) => a.id === f.arrivalAirportId)?.iataCode;
-                  return (
-                    <p className="text-[10px] opacity-80 font-mono">
-                      {dep} → {arr}
-                    </p>
-                  );
-                })()}
-              </div>
-            )}
-            {clippedWidth > 80 && (
-              <span className="text-[10px] opacity-80 font-mono shrink-0">
-                {dayjs(schedule.startTime).format('HH:mm')}
-              </span>
-            )}
+          <Fragment key={schedule.id}>
+            <div
+              onMouseDown={(e) => onMouseDown(e, schedule)}
+              onMouseEnter={() => {
+                setHovered(schedule.id);
+                setShowTooltip(schedule.id);
+              }}
+              onMouseLeave={() => {
+                setHovered(null);
+                setShowTooltip(null);
+              }}
+              className={`timeline-block ${cfg.bg} ${cfg.text} ${cfg.border} flex items-center gap-2 px-2.5 py-1 overflow-hidden group transition-all duration-150 ${
+                hasConflict ? 'ring-2 ring-danger ring-offset-1 ring-offset-night-900 !bg-danger/40 !border-danger' : ''
+              } ${isPreview ? 'opacity-50 border-dashed' : ''}`}
+              style={{
+                left: displayLeft,
+                width: displayWidth,
+                top: 8,
+                height: ROW_HEIGHT - 16,
+                zIndex: isHovered ? 20 : 10,
+              }}
+            >
+              <GripVertical className={`w-3 h-3 shrink-0 opacity-60 ${isHovered ? 'opacity-100' : ''}`} />
+              <cfg.icon className="w-3.5 h-3.5 shrink-0" />
+              {clippedWidth > 100 && (
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-bold truncate leading-tight">
+                    {schedule.title || cfg.label}
+                  </p>
+                  {schedule.location && clippedWidth > 150 && (
+                    <p className="text-[10px] opacity-80 truncate">{schedule.location}</p>
+                  )}
+                  {schedule.relatedFlightId && clippedWidth > 180 && (() => {
+                    const f = flights.find((fl: any) => fl.id === schedule.relatedFlightId);
+                    if (!f) return null;
+                    const dep = airports.find((a: any) => a.id === f.departureAirportId)?.iataCode;
+                    const arr = airports.find((a: any) => a.id === f.arrivalAirportId)?.iataCode;
+                    return (
+                      <p className="text-[10px] opacity-80 font-mono">
+                        {dep} → {arr}
+                      </p>
+                    );
+                  })()}
+                </div>
+              )}
+              {clippedWidth > 80 && (
+                <span className="text-[10px] opacity-80 font-mono shrink-0">
+                  {dayjs(schedule.startTime).format('HH:mm')}
+                </span>
+              )}
 
-            {/* Delete button */}
-            {schedule.type !== 'flight' && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDelete(schedule.id);
+              {schedule.type !== 'flight' && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDelete(schedule.id);
+                  }}
+                  className={`absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded opacity-0 group-hover:opacity-100 transition-opacity bg-black/30 hover:bg-black/50 ${
+                    isHovered ? 'opacity-100' : ''
+                  }`}
+                  style={{ display: isHovered ? 'flex' : 'none' }}
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              )}
+
+              {hasConflict && (
+                <>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      onSuggestReschedule(schedule.id);
+                    }}
+                    className="absolute left-1/2 -translate-x-1/2 -bottom-5 px-2 py-0.5 bg-warning text-night-900 text-[9px] font-bold rounded shadow-lg flex items-center gap-1 whitespace-nowrap z-30"
+                    style={{ display: isHovered ? 'flex' : 'none' }}
+                  >
+                    <RefreshCw className="w-2.5 h-2.5" />
+                    建议改期
+                  </button>
+                  <div className="absolute -top-1 -right-1 w-4 h-4 bg-danger rounded-full flex items-center justify-center border border-night-900 shadow-glow-red">
+                    <AlertTriangle className="w-2.5 h-2.5 text-white" />
+                  </div>
+                </>
+              )}
+            </div>
+
+            {showTooltip === schedule.id && hasConflict && (
+              <div
+                className="absolute z-50 bg-night-900 border border-danger/50 rounded-lg p-3 shadow-2xl min-w-64 pointer-events-none"
+                style={{
+                  left: Math.min(displayLeft + displayWidth / 2, totalWidth - 280),
+                  top: ROW_HEIGHT,
                 }}
-                className={`absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded opacity-0 group-hover:opacity-100 transition-opacity bg-black/30 hover:bg-black/50 ${
-                  isHovered ? 'opacity-100' : ''
-                }`}
-                style={{ display: isHovered ? 'flex' : 'none' }}
               >
-                <Trash2 className="w-3 h-3" />
-              </button>
-            )}
-
-            {/* Conflict indicator */}
-            {hasConflict && (
-              <div className="absolute -top-1 -right-1 w-4 h-4 bg-danger rounded-full flex items-center justify-center border border-night-900 shadow-glow-red">
-                <AlertTriangle className="w-2.5 h-2.5 text-white" />
+                <div className="flex items-center gap-2 mb-2 pb-2 border-b border-night-700">
+                  <AlertTriangle className="w-4 h-4 text-danger-light" />
+                  <span className="text-sm font-bold text-danger-light">检测到 {conflicts.length} 个冲突</span>
+                </div>
+                <div className="space-y-2">
+                  {conflicts.map((conflict, idx) => (
+                    <div key={idx} className="flex items-start gap-2">
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-danger/20 text-danger-light shrink-0">
+                        {conflictTypeLabels[conflict.type]}
+                      </span>
+                      <p className="text-xs text-titanium-200 flex-1">{conflict.message}</p>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
-          </div>
+          </Fragment>
         );
       })}
     </div>
